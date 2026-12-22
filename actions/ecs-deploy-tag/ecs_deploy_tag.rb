@@ -5,7 +5,8 @@
 # mutable environment tag, for example app:stage.
 #
 # Usage: ecs_deploy_tag.rb <repository> <commit-tag> <env-tag> <cluster> <service> <container>
-# Needs: AWS credentials in the environment, AWS CLI v2, Ruby >= 3.2.
+#                          [<ecr-profile> <ecs-profile>]
+# Needs: AWS credentials in the environment or in the given profiles, AWS CLI v2, Ruby >= 3.2.
 #
 # 1. refuse to run while another deployment is already in flight
 # 2. remember the digest <env-tag> points at
@@ -53,6 +54,9 @@
 #   (name, imageDigest)
 # - https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ListTasks.html
 #   (desiredStatus, serviceName, response taskArns)
+# - https://docs.aws.amazon.com/cli/latest/userguide/cli-chap-configure.html
+#   (--profile is a command line option and as such comes before environment
+#   variables)
 # - https://docs.aws.amazon.com/cli/latest/reference/ecs/wait/services-stable.html
 #   (polls every 15s, gives up after 40 checks, exit 255)
 # - https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-ecs.html
@@ -74,7 +78,8 @@ module EcsDeployTag
   # `aws` calls. `runner.call(args)` must return [stdout, stderr, status]
   # where status responds to #success?.
   class Deployer
-    def initialize(repository:, commit_tag:, env_tag:, cluster:, service:, container:, runner:, out: $stdout, err: $stderr)
+    def initialize(repository:, commit_tag:, env_tag:, cluster:, service:, container:, runner:,
+                   ecr_profile: nil, ecs_profile: nil, out: $stdout, err: $stderr)
       @repository = repository
       @commit_tag = commit_tag
       @env_tag = env_tag
@@ -82,6 +87,7 @@ module EcsDeployTag
       @service = service
       @container = container
       @runner = runner
+      @profiles = { "ecr" => ecr_profile, "ecs" => ecs_profile }
       @out = out
       @err = err
       @tag_moved = false
@@ -108,6 +114,14 @@ module EcsDeployTag
     end
 
     private
+
+    # Runs one AWS CLI call with the profile of its service (args[0]), or with
+    # the credentials in the environment if that service has none.
+    def aws(args)
+      profile = @profiles[args.first].to_s
+      args += ["--profile", profile] unless profile.empty?
+      @runner.call(args)
+    end
 
     def deploy_steps
       @new = digest_of(@commit_tag)
@@ -179,7 +193,7 @@ module EcsDeployTag
     # stdout and stderr are always kept separate (never merged), so a
     # digest can never be confused with error text or vice versa.
     def digest_of(tag)
-      out, err, status = @runner.call(
+      out, err, status = aws(
         ["ecr", "describe-images", "--repository-name", @repository,
          "--image-ids", "imageTag=#{tag}",
          "--query", "imageDetails[0].imageDigest", "--output", "json"]
@@ -216,7 +230,7 @@ module EcsDeployTag
         return false
       end
 
-      _put_out, put_err, put_status = @runner.call(
+      _put_out, put_err, put_status = aws(
         ["ecr", "put-image", "--repository-name", @repository, "--image-tag", tag,
          "--image-manifest", manifest, "--image-manifest-media-type", media_type,
          "--image-digest", digest, "--output", "json"]
@@ -234,7 +248,7 @@ module EcsDeployTag
     # (JSON null - the image was deleted from the repository), or if its
     # stdout was not valid JSON.
     def manifest_field(digest, query, label)
-      out, err, status = @runner.call(
+      out, err, status = aws(
         ["ecr", "batch-get-image", "--repository-name", @repository,
          "--image-ids", "imageDigest=#{digest}",
          "--query", query, "--output", "json"]
@@ -252,7 +266,7 @@ module EcsDeployTag
     # Number of deployments currently on the service, or nil if the read
     # failed (already reported to @err).
     def deployment_count
-      out, err, status = @runner.call(
+      out, err, status = aws(
         ["ecs", "describe-services", "--cluster", @cluster, "--services", @service,
          "--query", "length(services[0].deployments)", "--output", "json"]
       )
@@ -270,7 +284,7 @@ module EcsDeployTag
     # this call's stderr was never redirected and so reached the log on
     # its own.
     def update_service
-      out, err, status = @runner.call(
+      out, err, status = aws(
         ["ecs", "update-service", "--cluster", @cluster, "--service", @service, "--force-new-deployment",
          "--query", "service.deployments[?status=='PRIMARY'].id | [0]", "--output", "json"]
       )
@@ -288,7 +302,7 @@ module EcsDeployTag
     # text printed to @err otherwise (again matching the Bash version,
     # where this call's stderr was never redirected).
     def wait_stable
-      _out, err, status = @runner.call(
+      _out, err, status = aws(
         ["ecs", "wait", "services-stable", "--cluster", @cluster, "--services", @service]
       )
       return true if status.success?
@@ -302,7 +316,7 @@ module EcsDeployTag
     # error text is printed to @err so it reaches the run's output
     # instead of being discarded) or no such deployment was found.
     def deployment_lookup(deployment_id)
-      out, err, status = @runner.call(
+      out, err, status = aws(
         ["ecs", "describe-services", "--cluster", @cluster, "--services", @service,
          "--query", "services[0].deployments[?id=='#{deployment_id}'] | [0].[status,rolloutState]",
          "--output", "json"]
@@ -320,7 +334,7 @@ module EcsDeployTag
     # containers (no tasks, or none by that name), nil if a read failed
     # (already reported to @err).
     def running_digests
-      list_out, list_err, list_status = @runner.call(
+      list_out, list_err, list_status = aws(
         ["ecs", "list-tasks", "--cluster", @cluster, "--service-name", @service,
          "--desired-status", "RUNNING", "--query", "taskArns", "--output", "json"]
       )
@@ -331,7 +345,7 @@ module EcsDeployTag
       tasks = JSON.parse(list_out) || []
       return "" if tasks.empty?
 
-      describe_out, describe_err, describe_status = @runner.call(
+      describe_out, describe_err, describe_status = aws(
         ["ecs", "describe-tasks", "--cluster", @cluster, "--tasks", *tasks,
          "--query", "tasks[].containers[?name=='#{@container}'].imageDigest[]", "--output", "json"]
       )
@@ -375,15 +389,17 @@ module EcsDeployTag
 end
 
 if __FILE__ == $PROGRAM_NAME
-  if ARGV.length != 6
-    warn "Usage: ecs_deploy_tag.rb <repository> <commit-tag> <env-tag> <cluster> <service> <container>"
+  unless [6, 8].include?(ARGV.length)
+    warn "Usage: ecs_deploy_tag.rb <repository> <commit-tag> <env-tag> <cluster> <service> <container> " \
+         "[<ecr-profile> <ecs-profile>]"
     exit 1
   end
 
-  repository, commit_tag, env_tag, cluster, service, container = ARGV
+  repository, commit_tag, env_tag, cluster, service, container, ecr_profile, ecs_profile = ARGV
   deployer = EcsDeployTag::Deployer.new(
     repository: repository, commit_tag: commit_tag, env_tag: env_tag,
     cluster: cluster, service: service, container: container,
+    ecr_profile: ecr_profile, ecs_profile: ecs_profile,
     runner: EcsDeployTag.aws_runner
   )
   exit deployer.call

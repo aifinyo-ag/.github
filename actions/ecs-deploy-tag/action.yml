@@ -24,6 +24,14 @@ inputs:
   container:
     description: Name of the container (as defined in the task definition) whose running image digest is checked.
     required: true
+  ecr-profile:
+    description: AWS CLI profile for the ECR calls. Empty uses the credentials in the environment.
+    required: false
+    default: ""
+  ecs-profile:
+    description: AWS CLI profile for the ECS calls. Empty uses the credentials in the environment.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -63,5 +71,7 @@ runs:
         CLUSTER: ${{ inputs.cluster }}
         SERVICE: ${{ inputs.service }}
         CONTAINER: ${{ inputs.container }}
+        ECR_PROFILE: ${{ inputs.ecr-profile }}
+        ECS_PROFILE: ${{ inputs.ecs-profile }}
       run: |
-        ruby "$GITHUB_ACTION_PATH/ecs_deploy_tag.rb" "$REPOSITORY" "$COMMIT_TAG" "$ENV_TAG" "$CLUSTER" "$SERVICE" "$CONTAINER"
+        ruby "$GITHUB_ACTION_PATH/ecs_deploy_tag.rb" "$REPOSITORY" "$COMMIT_TAG" "$ENV_TAG" "$CLUSTER" "$SERVICE" "$CONTAINER" "$ECR_PROFILE" "$ECS_PROFILE"

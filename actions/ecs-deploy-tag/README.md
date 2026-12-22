@@ -86,12 +86,46 @@ the job" below.
 | `cluster` | yes | Name of the ECS cluster the service runs on. |
 | `service` | yes | Name of the ECS service to deploy. |
 | `container` | yes | Name of the container (as defined in the task definition) whose running image digest is checked. |
+| `ecr-profile` | no | AWS CLI profile for the ECR calls. Empty uses the credentials in the environment. |
+| `ecs-profile` | no | AWS CLI profile for the ECS calls. Empty uses the credentials in the environment. |
+
+### Registry and service in different accounts
+
+ECR and ECS calls can use different credentials. Write each set to a named
+profile and pass both names:
+
+```yaml
+      - name: Configure AWS credentials for the registry account
+        uses: aws-actions/configure-aws-credentials@<sha>
+        with:
+          aws-region: eu-central-1
+          role-to-assume: arn:aws:iam::<registry-account>:role/<role>
+          aws-profile: registry
+
+      - name: Configure AWS credentials for the service's account
+        uses: aws-actions/configure-aws-credentials@<sha>
+        with:
+          aws-region: eu-central-1
+          role-to-assume: arn:aws:iam::<service-account>:role/<role>
+          aws-profile: target
+
+      - name: Deploy and check the running image
+        uses: aifinyo-ag/.github/actions/ecs-deploy-tag@<40-character-commit-sha>
+        with:
+          # ...
+          ecr-profile: registry
+          ecs-profile: target
+```
+
+The service's account must be allowed to pull from the repository; the action
+does not check that.
 
 ## Requirements
 
 The calling job must provide:
 
-- AWS credentials in the environment (for example via
+- AWS credentials, in the environment or in the profiles named by
+  `ecr-profile` and `ecs-profile` (for example via
   `aws-actions/configure-aws-credentials`).
 - Ruby >= 3.2 and AWS CLI v2 on the runner. `ubuntu-24.04` GitHub-hosted
   runners have both preinstalled.
@@ -101,7 +135,8 @@ The calling job must provide:
   that tag stays movable while other tags remain immutable. See
   [Preventing image tags from being overwritten in Amazon
   ECR](https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html).
-- An IAM identity with at least:
+- An IAM identity (or, with two profiles, one for the `ecr:` and one for
+  the `ecs:` actions) with at least:
   - `ecr:DescribeImages`
   - `ecr:BatchGetImage`
   - `ecr:PutImage`

@@ -249,7 +249,7 @@ class FakeAws
 end
 
 class EcsDeployTagTest < Minitest::Test
-  def build_deployer(fake)
+  def build_deployer(fake, **profiles)
     EcsDeployTag::Deployer.new(
       repository: FakeAws::REPOSITORY,
       commit_tag: FakeAws::COMMIT_TAG,
@@ -257,8 +257,17 @@ class EcsDeployTagTest < Minitest::Test
       cluster: "app-stage",
       service: "app",
       container: "app",
-      runner: fake.method(:call)
+      runner: fake.method(:call),
+      **profiles
     )
+  end
+
+  # { "ecr" => [...], "ecs" => [...] }: the distinct --profile values each
+  # service's calls carried, nil for a call without the flag.
+  def profiles_by_service(fake)
+    fake.calls.group_by(&:first).transform_values do |calls|
+      calls.map { |args| (i = args.index("--profile")) && args[i + 1] }.uniq
+    end
   end
 
   def deploy(opts)
@@ -417,5 +426,35 @@ class EcsDeployTagTest < Minitest::Test
     assert_equal 1, @last_status
     assert_equal ["put stage sha256:new"], @last_log
     assert_includes(out + err, "could not restore stage to sha256:old")
+  end
+
+  # --- separate profiles for ECR and ECS --------------------------------
+
+  def test_without_profiles_no_call_names_one
+    fake = FakeAws.new(new: "sha256:new", old: "sha256:old")
+    assert_equal 0, build_deployer(fake).call
+    assert_equal({ "ecr" => [nil], "ecs" => [nil] }, profiles_by_service(fake))
+  end
+
+  def test_each_service_uses_its_own_profile
+    fake = FakeAws.new(new: "sha256:new", old: "sha256:old")
+    assert_equal 0, build_deployer(fake, ecr_profile: "registry", ecs_profile: "target").call
+    assert_equal({ "ecr" => ["registry"], "ecs" => ["target"] }, profiles_by_service(fake))
+  end
+
+  # The failure path makes calls the successful one does not: the deployment
+  # lookup and the retag that restores the old digest.
+  def test_restore_and_lookup_use_the_profiles_too
+    fake = FakeAws.new(new: "sha256:new", old: "sha256:old", wait_exit: 255)
+    assert_equal 1, build_deployer(fake, ecr_profile: "registry", ecs_profile: "target").call
+    assert_equal ["put stage sha256:new", "put stage sha256:old"], fake.put_log
+    assert_equal({ "ecr" => ["registry"], "ecs" => ["target"] }, profiles_by_service(fake))
+  end
+
+  # An action input that is not set reaches the script as an empty string.
+  def test_empty_profiles_count_as_unset
+    fake = FakeAws.new(new: "sha256:new", old: "sha256:old")
+    assert_equal 0, build_deployer(fake, ecr_profile: "", ecs_profile: "").call
+    assert_equal({ "ecr" => [nil], "ecs" => [nil] }, profiles_by_service(fake))
   end
 end
